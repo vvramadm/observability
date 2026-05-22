@@ -1,0 +1,261 @@
+groups:
+  # ─────────────────────────────────────────
+  # Node-level alerts
+  # ─────────────────────────────────────────
+  - name: node.rules
+    interval: 30s
+    rules:
+      - alert: NodeDown
+        expr: up{job="kubernetes-nodes"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.instance }} is down"
+          description: "Node {{ $labels.instance }} has been unreachable for more than 2 minutes."
+          runbook: "https://wiki.example.com/runbooks/node-down"
+
+      - alert: NodeCPUHigh
+        expr: |
+          (1 - avg by(instance, node) (
+            rate(node_cpu_seconds_total{mode="idle"}[5m])
+          )) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "High CPU on node {{ $labels.node }}"
+          description: "Node {{ $labels.node }} CPU usage is {{ $value | printf \"%.1f\" }}% (threshold: 85%)"
+
+      - alert: NodeCPUCritical
+        expr: |
+          (1 - avg by(instance, node) (
+            rate(node_cpu_seconds_total{mode="idle"}[5m])
+          )) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Critical CPU on node {{ $labels.node }}"
+          description: "Node {{ $labels.node }} CPU usage is {{ $value | printf \"%.1f\" }}%"
+
+      - alert: NodeMemoryHigh
+        expr: |
+          (1 - (
+            node_memory_MemAvailable_bytes /
+            node_memory_MemTotal_bytes
+          )) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "High memory on node {{ $labels.instance }}"
+          description: "Node {{ $labels.instance }} memory usage is {{ $value | printf \"%.1f\" }}%"
+
+      - alert: NodeDiskSpaceLow
+        expr: |
+          (1 - (
+            node_filesystem_avail_bytes{fstype!="tmpfs", mountpoint="/"}
+            / node_filesystem_size_bytes{fstype!="tmpfs", mountpoint="/"}
+          )) * 100 > 80
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Low disk space on {{ $labels.instance }}"
+          description: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | printf \"%.1f\" }}% full"
+
+      - alert: NodeDiskSpaceCritical
+        expr: |
+          (1 - (
+            node_filesystem_avail_bytes{fstype!="tmpfs", mountpoint="/"}
+            / node_filesystem_size_bytes{fstype!="tmpfs", mountpoint="/"}
+          )) * 100 > 90
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Critical disk space on {{ $labels.instance }}"
+          description: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | printf \"%.1f\" }}% full"
+
+      - alert: NodeNotReady
+        expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.node }} not ready"
+          description: "Node {{ $labels.node }} has been in NotReady state for 2+ minutes"
+
+  # ─────────────────────────────────────────
+  # Pod / workload alerts
+  # ─────────────────────────────────────────
+  - name: pod.rules
+    interval: 30s
+    rules:
+      - alert: PodCrashLooping
+        expr: |
+          rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 3
+        for: 5m
+        labels:
+          severity: critical
+          team: app
+        annotations:
+          summary: "Pod {{ $labels.pod }} crash-looping"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} ({{ $labels.namespace }}) restarted {{ $value | printf \"%.0f\" }} times in the last 15 minutes"
+          runbook: "https://wiki.example.com/runbooks/pod-crashloop"
+
+      - alert: PodNotReady
+        expr: |
+          kube_pod_status_ready{condition="true"} == 0
+          and kube_pod_status_phase{phase=~"Pending|Running"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "Pod {{ $labels.pod }} not ready"
+          description: "Pod {{ $labels.pod }} in {{ $labels.namespace }} has been not ready for 5+ minutes"
+
+      - alert: PodOOMKilled
+        expr: kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+        for: 0m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "Container OOMKilled: {{ $labels.container }}"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} ({{ $labels.namespace }}) was OOMKilled. Check memory limits."
+
+      - alert: ContainerCPUThrottling
+        expr: |
+          rate(container_cpu_cfs_throttled_seconds_total[5m])
+          / rate(container_cpu_cfs_periods_total[5m]) > 0.25
+        for: 10m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "CPU throttling: {{ $labels.container }}"
+          description: "Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} is CPU throttled {{ $value | printf \"%.0f\" }}% of the time"
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          container_memory_working_set_bytes
+          / container_spec_memory_limit_bytes > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "Container near memory limit: {{ $labels.container }}"
+          description: "Container {{ $labels.container }} in {{ $labels.pod }} ({{ $labels.namespace }}) is using {{ $value | printf \"%.0f\" }}% of memory limit"
+
+  # ─────────────────────────────────────────
+  # Deployment / ReplicaSet alerts
+  # ─────────────────────────────────────────
+  - name: deployment.rules
+    interval: 30s
+    rules:
+      - alert: DeploymentReplicasMismatch
+        expr: |
+          kube_deployment_spec_replicas != kube_deployment_status_replicas_available
+        for: 5m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "Deployment {{ $labels.deployment }} replica mismatch"
+          description: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} has {{ $value }} available replicas vs desired"
+
+      - alert: DeploymentGenerationMismatch
+        expr: |
+          kube_deployment_status_observed_generation != kube_deployment_metadata_generation
+        for: 10m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "Deployment {{ $labels.deployment }} stuck rollout"
+          description: "Observed generation != metadata generation for {{ $labels.deployment }} in {{ $labels.namespace }}"
+
+      - alert: HpaMaxedOut
+        expr: |
+          kube_horizontalpodautoscaler_status_current_replicas
+          == kube_horizontalpodautoscaler_spec_max_replicas
+        for: 15m
+        labels:
+          severity: warning
+          team: app
+        annotations:
+          summary: "HPA maxed out: {{ $labels.horizontalpodautoscaler }}"
+          description: "HPA {{ $labels.horizontalpodautoscaler }} in {{ $labels.namespace }} has reached max replicas. Consider increasing maxReplicas or optimizing the app."
+
+  # ─────────────────────────────────────────
+  # PersistentVolume alerts
+  # ─────────────────────────────────────────
+  - name: pvc.rules
+    rules:
+      - alert: PVCSpaceLow
+        expr: |
+          kubelet_volume_stats_available_bytes
+          / kubelet_volume_stats_capacity_bytes * 100 < 20
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "PVC low space: {{ $labels.persistentvolumeclaim }}"
+          description: "PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} has only {{ $value | printf \"%.1f\" }}% space remaining"
+
+      - alert: PVCPending
+        expr: kube_persistentvolumeclaim_status_phase{phase="Pending"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "PVC stuck Pending: {{ $labels.persistentvolumeclaim }}"
+          description: "PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} has been Pending for 5+ minutes. Check StorageClass provisioner."
+
+  # ─────────────────────────────────────────
+  # Prometheus self-monitoring
+  # ─────────────────────────────────────────
+  - name: prometheus.rules
+    rules:
+      - alert: PrometheusTargetMissing
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Prometheus target missing: {{ $labels.job }}"
+          description: "Target {{ $labels.instance }} for job {{ $labels.job }} is down"
+
+      - alert: PrometheusTsdbReloadsFailing
+        expr: increase(prometheus_tsdb_reloads_failures_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Prometheus TSDB reload failures"
+          description: "Prometheus TSDB has experienced reload failures"
+
+      - alert: PrometheusNotConnectedToAlertmanager
+        expr: prometheus_notifications_alertmanagers_discovered < 1
+        for: 0m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Prometheus not connected to Alertmanager"
+          description: "Prometheus cannot reach Alertmanager. Alerts will not fire."
